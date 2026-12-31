@@ -16,26 +16,49 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential cpio curl flex git kmod \
+            bc bison build-essential ccache cpio curl flex git kmod \
             libelf-dev libssl-dev lz4 python3 python-is-python3 \
             zstd clang lld llvm binutils-aarch64-linux-gnu \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             device-tree-compiler zip
 
-      - name: Configure kernel (ginkgo)
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-ginkgo-4.14-${{ github.run_id }}
+          restore-keys: |
+            ccache-ginkgo-4.14-
+
+      - name: Add KernelSU-Next (v3.4.0-legacy)
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s v3.4.0-legacy
+
+      - name: Configure kernel (ginkgo + KernelSU-Next)
         run: |
           mkdir -p out
           make O=out ARCH=arm64 vendor/trinket-perf_defconfig
           if [ -f arch/arm64/configs/vendor/ginkgo.config ]; then
             scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ginkgo.config
-            make O=out ARCH=arm64 olddefconfig
           fi
+          scripts/config --file out/.config \
+            --enable CONFIG_KSU \
+            --enable CONFIG_KPROBES \
+            --enable CONFIG_KPROBE_EVENTS \
+            --enable CONFIG_KSU_KPROBE_HOOKS
+          make O=out ARCH=arm64 olddefconfig
+          echo "=== KSU CHECK ==="
+          grep -E 'CONFIG_KSU|CONFIG_KPROBES|CONFIG_KPROBE_EVENTS' out/.config || true
 
       - name: Build Image.gz
+        env:
+          CCACHE_DIR: ~/.ccache
         run: |
+          ccache -M 2G
+          ccache -z
           make -j"$(nproc)" O=out \
             ARCH=arm64 \
-            CC=clang \
+            CC="ccache clang" \
             LD=ld.lld \
             LLVM=1 \
             LLVM_IAS=1 \
@@ -43,10 +66,13 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             KCFLAGS="-Wno-error" \
             Image.gz
+          ccache -s
 
-      - name: Upload Image.gz
+      - name: Upload Image.gz and config
         uses: actions/upload-artifact@v4
         with:
-          name: ginkgo-Image-gz
-          path: out/arch/arm64/boot/Image.gz
+          name: ginkgo-ksun-Image-gz
+          path: |
+            out/arch/arm64/boot/Image.gz
+            out/.config
           if-no-files-found: error
