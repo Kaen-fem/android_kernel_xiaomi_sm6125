@@ -1,0 +1,52 @@
+name: Build ginkgo kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cpio curl flex git kmod \
+            libelf-dev libssl-dev lz4 python3 python-is-python3 \
+            zstd clang lld llvm binutils-aarch64-linux-gnu \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            device-tree-compiler zip
+
+      - name: Configure kernel (ginkgo)
+        run: |
+          mkdir -p out
+          make O=out ARCH=arm64 vendor/trinket-perf_defconfig
+          if [ -f arch/arm64/configs/vendor/ginkgo.config ]; then
+            scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ginkgo.config
+            make O=out ARCH=arm64 olddefconfig
+          fi
+
+      - name: Build Image.gz
+        run: |
+          make -j"$(nproc)" O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LD=ld.lld \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KCFLAGS="-Wno-error" \
+            Image.gz
+
+      - name: Upload Image.gz
+        uses: actions/upload-artifact@v4
+        with:
+          name: ginkgo-Image-gz
+          path: out/arch/arm64/boot/Image.gz
+          if-no-files-found: error
